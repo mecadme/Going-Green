@@ -1,0 +1,216 @@
+# ADR-003: Uso de eventos asíncronos para el procesamiento de notificaciones
+
+
+|                         |                                                                                    |
+| ----------------------- | ---------------------------------------------------------------------------------- |
+| **Estado**              | Aceptado                                                                           |
+| **Fecha**               | 2026-07-23                                                                         |
+| **Deciders**            | Equipo 7 — Maestría en Ingeniería de Software, UPS                                 |
+| **Técnica de análisis** | ATAM — análisis de disponibilidad, rendimiento, tolerancia a fallos y acoplamiento |
+| **Consultados**         | Enunciado del caso “Volviéndose Verde”, ADR-001 y diseño C4                        |
+
+## Contexto y planteamiento del problema
+
+Durante el ciclo de vida de un dispositivo se generan varias situaciones que deben comunicarse al cliente:
+
+* Cotización preliminar generada.
+* Caja o instrucciones de envío preparadas.
+* Dispositivo recibido.
+* Inspección finalizada.
+* Cotización original modificada.
+* Oferta aceptada o rechazada.
+* Pago procesado.
+* Estado de transporte actualizado.
+* Equipo destinado a reciclaje o reventa.
+
+Estas notificaciones no representan el proceso principal del negocio, pero son importantes para mantener informado al cliente.
+
+Si cada microservicio invocara directamente al servicio de notificaciones mediante una llamada síncrona, el flujo quedaría acoplado. Por ejemplo, si el proveedor de correo estuviera lento o no disponible, la operación de inspección o pago podría demorarse o fallar.
+
+En el caso Going Green, los procesos principales deben continuar aunque el canal de notificaciones presente un fallo temporal.
+
+## Drivers de la decisión
+
+| RA  | Atributo de calidad | Escenario concreto                                                                                       | Prioridad     |
+| --- | ------------------- | -------------------------------------------------------------------------------------------------------- | ------------- |
+| RA1 | Tolerancia a fallos | Una falla del servicio de correo o SMS no debe impedir una cotización, inspección o pago.                | Alta / Alta   |
+| RA2 | Rendimiento         | El usuario no debe esperar que se envíe el correo para completar la operación.                           | Alta / Media  |
+| RA3 | Disponibilidad      | Los procesos de negocio deben continuar aun cuando las notificaciones estén temporalmente indisponibles. | Alta / Alta   |
+| RA4 | Escalabilidad       | El sistema debe procesar picos de miles de notificaciones sin saturar los servicios productores.         | Media / Alta  |
+| RA5 | Agility             | Se deben agregar nuevos canales de notificación sin modificar todos los microservicios.                  | Media / Media |
+
+## Opciones consideradas
+
+1. Envío directo desde cada microservicio.
+2. Servicio central de notificaciones mediante llamadas REST síncronas.
+3. Comunicación asíncrona basada en eventos.
+
+### Tabla comparativa
+
+| Característica                  | Envío directo | REST síncrono | Eventos asíncronos |
+| ------------------------------- | ------------: | ------------: | -----------------: |
+| Acoplamiento                    |      Muy alto |         Medio |               Bajo |
+| Rendimiento                     |          Bajo |         Medio |               Alto |
+| Tolerancia a fallos             |          Baja |         Media |               Alta |
+| Escalabilidad                   |          Baja |         Media |               Alta |
+| Complejidad                     |          Baja |         Media |               Alta |
+| Consistencia inmediata          |          Alta |          Alta |               Baja |
+| Incorporación de nuevos canales |       Difícil |         Media |              Fácil |
+| Capacidad de reintento          |      Limitada |         Media |               Alta |
+
+## Opción 1 — Envío directo desde cada microservicio
+
+**Descripción:** cada servicio se conecta directamente al proveedor de correo o SMS.
+
+**Pros**
+
+* Implementación inicial sencilla.
+* Menor cantidad de componentes.
+* Envío inmediato.
+
+**Contras**
+
+* Duplica lógica de plantillas, reintentos y proveedores.
+* Acopla cada microservicio al canal de comunicación.
+* Obliga a actualizar varios servicios al incorporar un canal nuevo.
+* Una caída del proveedor puede afectar operaciones críticas.
+* Dificulta aplicar auditoría y seguimiento centralizado.
+
+**Veredicto:** descartada por alto acoplamiento y baja tolerancia a fallos.
+
+## Opción 2 — Servicio central mediante REST síncrono
+
+**Descripción:** los microservicios llaman mediante REST al servicio de notificaciones y esperan su respuesta.
+
+**Pros**
+
+* Centraliza plantillas y proveedores.
+* Reduce duplicación.
+* Facilita la administración de mensajes.
+
+**Contras**
+
+* Los productores siguen dependiendo de la disponibilidad del servicio.
+* Añade latencia al flujo principal.
+* Puede convertirse en un cuello de botella.
+* Una falla puede propagarse en cascada.
+* Requiere timeouts, retries y circuit breakers.
+
+**Veredicto:** descartada como mecanismo principal. Puede utilizarse para casos administrativos puntuales, pero no para los eventos normales del negocio.
+
+## Opción 3 — Comunicación asíncrona basada en eventos
+
+**Descripción:** los microservicios publican eventos en un broker y el servicio de notificaciones los consume.
+
+**Pros**
+
+* Desacopla los procesos de negocio del envío de mensajes.
+* Las operaciones no esperan una respuesta del proveedor.
+* Los eventos pueden mantenerse en cola durante una falla.
+* Facilita reintentos y recuperación.
+* Permite escalar consumidores independientemente.
+* Facilita agregar correo, SMS, push o WhatsApp.
+* Los eventos también pueden alimentar reportes y analítica.
+
+**Contras**
+
+* Introduce consistencia eventual.
+* Aumenta la complejidad operativa.
+* Requiere broker, consumidores, monitoreo y DLQ.
+* Puede producir mensajes duplicados.
+* Requiere garantizar idempotencia.
+* El rastreo del flujo distribuido es más complejo.
+
+**Veredicto:** elegida. Es la alternativa que mejor satisface tolerancia a fallos, rendimiento y desacoplamiento.
+
+## Decisión
+
+Se adopta un modelo de **notificaciones asíncronas basadas en eventos**.
+
+Los microservicios publicarán eventos de dominio en un broker de mensajes:
+
+```text
+Microservicio de cotizaciones
+Microservicio de inspecciones
+Microservicio de órdenes
+Microservicio de pagos
+Microservicio de logística
+              ↓
+      Broker de mensajes
+              ↓
+Microservicio de notificaciones
+              ↓
+Proveedor de correo / SMS
+```
+
+Eventos iniciales:
+
+* `CotizacionGenerada`
+* `DispositivoRecibido`
+* `InspeccionCompletada`
+* `CotizacionAjustada`
+* `OrdenAceptada`
+* `PagoProcesado`
+* `EnvioActualizado`
+* `DispositivoReciclado`
+
+Cada evento incluirá como mínimo:
+
+* Identificador único del evento.
+* Tipo del evento.
+* Fecha y hora.
+* Identificador del cliente.
+* Identificador de la orden o dispositivo.
+* Versión del esquema.
+* Datos mínimos necesarios para generar la notificación.
+
+El microservicio de notificaciones será responsable de:
+
+* Consumir eventos.
+* Seleccionar la plantilla.
+* Determinar el canal.
+* Enviar el mensaje.
+* Registrar el resultado.
+* Reintentar fallos temporales.
+* Mover mensajes no procesables a una Dead Letter Queue.
+
+## Consecuencias
+
+### Positivas
+
+* Las operaciones principales no dependen del proveedor de notificaciones.
+* Se reducen los tiempos de respuesta.
+* Se mejora la disponibilidad de cotizaciones, inspecciones, pagos y logística.
+* Se aíslan los fallos del servicio de correo o SMS.
+* Se pueden absorber picos de demanda mediante colas.
+* Se pueden agregar nuevos consumidores sin modificar a los productores.
+* Se facilita la evolución hacia nuevos canales.
+* Los eventos pueden reutilizarse para reportes y analítica.
+
+### Negativas
+
+* La notificación puede llegar unos segundos después de la operación.
+* Se introduce consistencia eventual.
+* Se requiere operar un broker de mensajes.
+* El sistema debe tratar mensajes duplicados.
+* Se necesita observabilidad distribuida.
+* Se deben versionar los contratos de eventos.
+* Los errores pueden ser más difíciles de rastrear.
+
+## Riesgos y mitigaciones
+
+| Riesgo                         | Mitigación                                                            |
+| ------------------------------ | --------------------------------------------------------------------- |
+| Mensajes duplicados            | Consumidores idempotentes mediante identificador único de evento.     |
+| Pérdida de eventos             | Persistencia del broker, confirmación de publicación y patrón Outbox. |
+| Fallos permanentes             | Dead Letter Queue y alertas operativas.                               |
+| Cambios incompatibles          | Versionado de eventos y compatibilidad hacia atrás.                   |
+| Retrasos excesivos             | Monitoreo de lag, longitud de colas y tiempos de procesamiento.       |
+| Saturación del proveedor       | Rate limiting, reintentos con backoff y escalamiento de consumidores. |
+| Exposición de datos personales | Publicar únicamente la información necesaria y cifrar comunicaciones. |
+
+## Trade-off aceptado
+
+Se acepta que las notificaciones tengan **consistencia eventual** y que puedan presentar un retraso breve, a cambio de evitar que los procesos críticos del negocio se bloqueen por fallos del proveedor de correo o SMS.
+
+La plataforma prioriza la finalización correcta de la cotización, inspección, orden y pago sobre la entrega inmediata de una notificación.

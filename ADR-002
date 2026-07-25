@@ -1,0 +1,201 @@
+# ADR-002: Uso de un proveedor externo de identidad para autenticación y autorización
+
+
+|                         |                                                                              |
+| ----------------------- | ---------------------------------------------------------------------------- |
+| **Estado**              | Aceptado                                                                     |
+| **Fecha**               | 2026-07-23                                                                   |
+| **Deciders**            | Equipo 7 — Maestría en Ingeniería de Software, UPS                           |
+| **Técnica de análisis** | ATAM — análisis de trade-offs de seguridad, disponibilidad, costo y agilidad |
+| **Consultados**         | Enunciado del caso “Volviéndose Verde” y ADR-001                             |
+
+## Contexto y planteamiento del problema
+
+La plataforma Going Green será utilizada por diferentes tipos de usuarios:
+
+* Clientes que solicitan cotizaciones y consultan el estado de sus dispositivos.
+* Operadores de quiosco que registran equipos en puntos físicos.
+* Inspectores que evalúan el estado de los dispositivos.
+* Administradores que gestionan catálogo y reglas.
+* Personal de soporte que consulta incidentes y reclamos.
+
+Cada actor necesita permisos diferentes. Por ejemplo, un cliente no debe modificar reglas de cotización y un operador de quiosco no debe acceder a funciones administrativas.
+
+El sistema deberá crecer desde cientos hasta miles o millones de usuarios, por lo que la autenticación deberá soportar un volumen progresivamente mayor de inicios de sesión, validaciones de tokens y sesiones activas.
+
+Desarrollar internamente una solución de identidad implicaría implementar y mantener:
+
+* Gestión segura de contraseñas.
+* Recuperación de credenciales.
+* Emisión y renovación de tokens.
+* Gestión de sesiones.
+* Autenticación multifactor.
+* Administración de roles y permisos.
+* Bloqueo de cuentas.
+* Protección contra ataques de fuerza bruta.
+* Auditoría de accesos.
+* Actualización permanente frente a nuevas vulnerabilidades.
+
+Estas capacidades son críticas para la seguridad, pero no forman parte del dominio principal de Going Green, centrado en cotización, inspección, reciclaje, pagos y logística.
+
+## Drivers de la decisión
+
+| RA  | Atributo de calidad | Escenario concreto                                                                                              | Prioridad     |
+| --- | ------------------- | --------------------------------------------------------------------------------------------------------------- | ------------- |
+| RA1 | Seguridad           | Solo los usuarios autenticados y autorizados podrán acceder a operaciones según su rol.                         | Alta / Alta   |
+| RA2 | Escalabilidad       | La autenticación deberá soportar el crecimiento desde cientos hasta miles o millones de usuarios.               | Alta / Alta   |
+| RA3 | Disponibilidad      | Una alta demanda de autenticaciones no deberá degradar los microservicios de negocio.                           | Alta / Alta   |
+| RA4 | Agility             | Se deberán incorporar mecanismos como MFA, SSO o nuevos proveedores sin modificar todos los microservicios.     | Media / Alta  |
+| RA5 | Costo               | Se debe evitar el costo de construir y mantener internamente una plataforma completa de gestión de identidades. | Media / Media |
+
+## Opciones consideradas
+
+Se analizaron tres alternativas:
+
+1. Autenticación implementada dentro de cada microservicio.
+2. Microservicio propio y centralizado de autenticación.
+3. Proveedor externo de identidad.
+
+### Tabla comparativa
+
+| Característica            | Autenticación por microservicio |          Servicio propio centralizado | Proveedor externo |
+| ------------------------- | ------------------------------: | ------------------------------------: | ----------------: |
+| Seguridad                 |                            Baja |                                 Media |              Alta |
+| Complejidad de desarrollo |                            Alta |                                  Alta |              Baja |
+| Escalabilidad             |                           Media |                            Media/Alta |              Alta |
+| Disponibilidad            |                           Media | Depende de la infraestructura interna |              Alta |
+| Mantenimiento             |                        Muy alto |                                  Alto |        Bajo/Medio |
+| Control total             |                            Alto |                                  Alto |             Medio |
+| Time-to-market            |                            Bajo |                                 Medio |              Alto |
+| Costo inicial             |                           Medio |                                  Alto |        Bajo/Medio |
+| Dependencia externa       |                              No |                                    No |                Sí |
+
+## Opción 1 — Autenticación implementada en cada microservicio
+
+**Descripción:** cada microservicio implementa sus propios mecanismos de autenticación, roles y validación de credenciales.
+
+**Pros**
+
+* Cada servicio controla completamente su lógica de seguridad.
+* No existe dependencia de un proveedor externo.
+
+**Contras**
+
+* Duplica la lógica de autenticación.
+* Incrementa el riesgo de configuraciones inconsistentes.
+* Dificulta la administración centralizada de usuarios y roles.
+* Obliga a actualizar múltiples servicios ante un cambio de seguridad.
+* Viola el principio DRY y aumenta la superficie de ataque.
+
+**Veredicto:** descartada por duplicación, alto acoplamiento y riesgo de inconsistencias.
+
+## Opción 2 — Microservicio propio y centralizado de autenticación
+
+**Descripción:** Going Green desarrolla y mantiene un servicio interno para usuarios, contraseñas, tokens, roles y sesiones.
+
+**Pros**
+
+* Control total sobre los datos y las políticas de seguridad.
+* Integración directa con las necesidades internas.
+* Menor dependencia de terceros.
+
+**Contras**
+
+* Elevado esfuerzo de desarrollo inicial.
+* Requiere especialistas en seguridad.
+* Obliga a mantener cifrado, tokens, recuperación de contraseñas, MFA y auditoría.
+* Puede convertirse en un punto único de fallo.
+* Incrementa el costo operativo y de mantenimiento.
+* Retrasa la entrega de funcionalidades que sí forman parte del negocio.
+
+**Veredicto:** descartada. Aunque ofrece control, el costo, el riesgo y el mantenimiento no se justifican para una capacidad que no representa una ventaja competitiva para Going Green.
+
+## Opción 3 — Proveedor externo de identidad
+
+**Descripción:** delegar la autenticación y la gestión de identidades a un proveedor especializado mediante OAuth 2.0, OpenID Connect y JWT.
+
+**Pros**
+
+* Funcionalidades de seguridad probadas.
+* Soporte para MFA, SSO y recuperación de contraseñas.
+* Escalabilidad administrada por el proveedor.
+* Reducción del tiempo de implementación.
+* Actualizaciones continuas frente a amenazas.
+* Administración centralizada de roles y usuarios.
+* Menor carga operativa para el equipo.
+
+**Contras**
+
+* Dependencia de la disponibilidad del proveedor.
+* Posibles costos por usuario o autenticación.
+* Riesgo de vendor lock-in.
+* Necesidad de proteger correctamente tokens y secretos.
+* Menor control sobre algunos mecanismos internos.
+
+**Veredicto:** elegida. Satisface mejor los requisitos de seguridad, escalabilidad y agilidad, y reduce el costo de construir una capacidad especializada que no forma parte del núcleo del negocio.
+
+## Decisión
+
+Se adopta un **proveedor externo de identidad** para la autenticación y autorización de los usuarios de Going Green.
+
+La integración utilizará:
+
+* OAuth 2.0 para autorización.
+* OpenID Connect para autenticación.
+* JWT para representar identidades y permisos.
+* Roles y claims para controlar el acceso.
+* MFA para cuentas administrativas o sensibles.
+
+El flujo será:
+
+```text
+Usuario
+   ↓
+Interfaz web, quiosco o portal administrativo
+   ↓
+Proveedor de identidad
+   ↓
+Token OAuth 2.0 / OIDC
+   ↓
+API Gateway
+   ↓
+Microservicios autorizados
+```
+
+El API Gateway validará los tokens antes de enrutar las solicitudes.
+
+Los microservicios no almacenarán contraseñas ni implementarán mecanismos propios de inicio de sesión. Solo validarán los permisos necesarios a partir de los claims del token.
+
+## Consecuencias
+
+### Positivas
+
+* Mayor seguridad frente a una implementación propia.
+* Menor tiempo de desarrollo.
+* Reducción del riesgo asociado al almacenamiento de credenciales.
+* Administración centralizada de usuarios y roles.
+* Incorporación más sencilla de MFA y SSO.
+* Menor acoplamiento entre la identidad y los servicios de negocio.
+* Escalabilidad independiente del sistema de autenticación.
+* Reducción del costo de mantenimiento especializado.
+
+### Negativas
+
+* Dependencia operativa del proveedor.
+* Posibles costos variables según el número de usuarios.
+* Riesgo de vendor lock-in.
+* Necesidad de diseñar mecanismos para fallos temporales del proveedor.
+* Requiere proteger secretos, claves y configuraciones.
+* Las nuevas autenticaciones pueden verse afectadas si el proveedor no está disponible.
+
+## Riesgos y mitigaciones
+
+| Riesgo               | Mitigación                                                                                     |
+| -------------------- | ---------------------------------------------------------------------------------------------- |
+| Caída del proveedor  | Validar localmente tokens vigentes mediante claves públicas y aplicar caché de metadatos OIDC. |
+| Vendor lock-in       | Usar estándares OAuth 2.0 y OIDC en lugar de APIs propietarias.                                |
+| Robo de tokens       | Usar HTTPS, expiración corta, rotación y almacenamiento seguro.                                |
+| Permisos incorrectos | Definir RBAC y revisar roles de forma periódica.                                               |
+| Costos crecientes    | Monitorear usuarios activos y revisar periódicamente el modelo comercial.                      |
+
+---

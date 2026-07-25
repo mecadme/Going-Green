@@ -1,0 +1,193 @@
+# ADR-001: Adopción de una arquitectura basada en microservicios para la plataforma Going Green
+
+| | |
+|---|---|
+| **Estado** | Aceptado |
+| **Fecha** | 2026-07-23 |
+| **Deciders** | Equipo 7 — Maestría en Ingeniería de Software, UPS |
+| **Técnica de análisis** | ATAM (Architecture Tradeoff Analysis Method) — utility tree con RA1/RA2/RA3 |
+| **Consultados** | Enunciado del caso "Volviéndose Verde" (Going Green) |
+
+## Contexto y planteamiento del problema
+
+Going Green es un nuevo sistema que le permite a una gran tienda de electrónica incursionar en el negocio del reciclaje de equipos electrónicos personales. Los clientes envían su equipo (por correo o a través de un kiosco en un centro comercial) y, si el dispositivo está en buenas condiciones, reciben un pago. La empresa evalúa cada equipo recibido para decidir si se recicla de forma segura o se revende (por ejemplo, en eBay).
+
+Características relevantes del dominio, tomadas directamente del enunciado del caso:
+
+- **Volumen de usuarios**: cientos inicialmente, con expectativa de crecer a miles o millones.
+- **Catálogo cambiante**: la empresa anticipa agregar de **5 a 10 nuevos tipos de equipo electrónico por mes**, y cada tipo tiene sus propias reglas de cotización y evaluación (inspección).
+- **Reglas de negocio volátiles**: la cotización original se puede modificar si el equipo no llega en las condiciones descritas; además, si no se recibe un tipo de equipo en un año, se elimina del sistema.
+- **Múltiples canales de entrada**: aplicación web, kiosco físico, y potencialmente app móvil.
+- **Naturaleza competitiva del negocio**: es una línea de negocio nueva para la empresa, en un mercado altamente competitivo, por lo que el time-to-market de nuevas reglas y tipos de equipo es un factor de éxito comercial, no solo técnico.
+
+Dado este contexto, el equipo necesitaba decidir el **estilo arquitectónico base** del sistema antes de diseñar los contenedores y componentes específicos.
+
+## Drivers de la decisión (Requisitos de Arquitectura)
+
+Se construyó un utility tree con tres requisitos de arquitectura (RA), priorizados por impacto en el negocio y dificultad técnica:
+
+| RA | Atributo de calidad | Escenario concreto | Prioridad (negocio / técnica) |
+|---|---|---|---|
+| RA1 | Escalabilidad | El sistema deberá soportar inicialmente cientos de usuarios y escalar hasta miles o millones de usuarios concurrentes sin degradar su rendimiento. | Alta / Alta |
+| RA2 | Agility (agilidad de cambio) | El sistema debe facilitar la incorporación de 5-10 nuevos tipos de dispositivo por mes y la modificación de reglas de cotización/evaluación existentes, sin impactar los componentes que ya funcionan. | Alta / Alta |
+| RA3 | Tolerancia a fallos | Una falla parcial (ej. en el módulo de pagos o en un kiosco puntual) no debe interrumpir el resto de las operaciones del sistema (cotización, registro, seguimiento). | Media / Alta |
+
+Estos tres RA son los **drivers principales** de esta decisión. Un cuarto factor considerado, con menor peso, fue el **costo total de operación (overall cost)**, dado que es una nueva línea de negocio y la empresa no busca sobre-invertir en infraestructura antes de validar la tracción comercial.
+
+## Opciones consideradas
+
+Se evaluaron cinco estilos arquitectónicos, usando como marco de referencia sus características comunes documentadas en literatura de arquitectura de software (partitioning, costo, agilidad, simplicidad, escalabilidad, tolerancia a fallos, performance, extensibilidad):
+
+1. Layered (arquitectura en capas)
+2. Microkernel
+3. Event-driven
+4. **Microservices**
+5. Space-based
+
+### Tabla comparativa base
+
+| Característica | Layered | Microkernel | Event-driven | Microservices | Space-based |
+|---|---|---|---|---|---|
+| Partitioning | Técnico | Dominio/Técnico | Técnico | Dominio | Técnico |
+| Costo total | $ | $ | $$$ | $$$$$ | $$$$$ |
+| Agility | ● | ●●● | ●●● | ●●●●●● | ●● |
+| Simplicidad | ●●●●●● | ●●●● | ● | ● | ● |
+| Escalabilidad | ● | ● | ●●●●●● | ●●●●●● | ●●● |
+| Tolerancia a fallos | ● | ● | ●●●●●● | ●●●●●● | ●●● |
+| Performance | ●●● | ●●● | ●●●●●● | ●● | ●●●●● |
+| Extensibilidad | ● | ●●● | ●●●●●● | ●●●●●●● | ●●● |
+
+*(escala relativa: más puntos = mejor en esa característica; tomada del análisis comparativo del equipo)*
+
+### Opción 1 — Layered (arquitectura en capas)
+
+**Descripción**: separación técnica en capas (presentación, lógica de negocio, acceso a datos), típicamente desplegada como una única unidad.
+
+**Pros**
+- Menor costo de infraestructura y operación ($).
+- Máxima simplicidad de desarrollo y despliegue.
+- Curva de aprendizaje baja para el equipo.
+
+**Contras**
+- Partitioning técnico, no de dominio: agregar un nuevo tipo de equipo o cambiar reglas de cotización obliga a tocar y redesplegar capas compartidas por todo el sistema — **viola directamente RA2**.
+- Escalabilidad y tolerancia a fallos bajas: solo se puede escalar la aplicación completa, no el módulo con más carga — **viola RA1 y RA3**.
+- Un fallo en cualquier capa (ej. el módulo de pagos) puede tumbar toda la aplicación.
+
+**Veredicto**: descartada. Es la opción más simple y económica, pero no cumple los dos RA de mayor prioridad (RA1 y RA2).
+
+### Opción 2 — Microkernel
+
+**Descripción**: un núcleo central (core) con funcionalidad mínima, extendido mediante plugins.
+
+**Pros**
+- Buena extensibilidad para agregar funcionalidad nueva como plugins (podría modelarse cada tipo de equipo como un plugin de reglas).
+- Costo bajo ($).
+- Más simple que Event-driven o Microservices.
+
+**Contras**
+- Escalabilidad y tolerancia a fallos bajas (●): el núcleo sigue siendo un punto único de escalamiento y de fallo.
+- Partitioning mixto (dominio/técnico), pero los plugins normalmente comparten el mismo proceso y ciclo de vida de despliegue que el núcleo, por lo que no se logra el mismo nivel de independencia de despliegue que exige RA2 a escala de "5-10 tipos nuevos por mes" sin fricción.
+
+**Veredicto**: descartada. Buena opción para extensibilidad de reglas, pero no resuelve RA1 (escalabilidad a millones de usuarios) ni RA3 (tolerancia a fallos) al nivel requerido.
+
+### Opción 3 — Event-driven
+
+**Descripción**: componentes desacoplados que se comunican mediante eventos asíncronos a través de un bus de eventos o broker de mensajes.
+
+**Pros**
+- Escalabilidad y tolerancia a fallos altas (●●●●●●): un consumidor caído no bloquea a los productores de eventos.
+- Extensibilidad muy alta (●●●●●●): agregar un nuevo suscriptor no afecta a los existentes.
+- Buen ajuste natural para los flujos asíncronos del dominio (ej. notificaciones, actualización de estado de logística).
+
+**Contras**
+- Costo alto ($$$) y baja simplicidad (●): la lógica de negocio queda distribuida entre productores/consumidores de eventos, lo que dificulta razonar sobre flujos de negocio completos (ej. seguir el ciclo de vida completo de una orden).
+- Por sí solo, este estilo no resuelve bien la organización por **capacidad de negocio** (partitioning técnico, no de dominio), que es justamente lo que necesita RA2 para aislar el impacto de un nuevo tipo de equipo o una nueva regla de cotización.
+
+**Veredicto**: descartada como estilo *principal*, pero se **incorpora como táctica complementaria** dentro de la arquitectura de microservicios elegida (colas de eventos para notificaciones y para desacoplar Pedidos de Pagos/Logística).
+
+### Opción 4 — Microservices (elegida)
+
+**Descripción**: el sistema se descompone en servicios pequeños, independientes, organizados por capacidad de negocio, cada uno con su propio ciclo de vida de despliegue y su propia base de datos.
+
+**Pros**
+- Partitioning por **dominio**, no técnico: cada tipo de regla de negocio (cotización, catálogo, inspecciones) vive en su propio servicio, lo que permite agregar o modificar reglas sin tocar otros servicios — **satisface RA2 directamente**.
+- Escalabilidad y tolerancia a fallos altas (●●●●●●): cada servicio escala y falla de forma independiente — **satisface RA1 y RA3**.
+- Mayor extensibilidad de todas las opciones evaluadas (●●●●●●●).
+- Permite pipelines de CI/CD independientes por servicio, acelerando el time-to-market de cambios — relevante dado el contexto competitivo del negocio.
+
+**Contras**
+- Es el estilo de **mayor costo** de la comparación ($$$$$): requiere orquestación de contenedores, observabilidad distribuida, y más infraestructura que Layered o Microkernel.
+- Baja simplicidad (●): la complejidad operativa y de testing de integración es alta.
+- Performance relativamente baja (●●) comparado con Event-driven o Space-based, debido a la latencia de red entre servicios (llamadas REST/HTTPS en vez de invocación en memoria).
+- Requiere resolver consistencia de datos entre servicios (no hay una única transacción ACID que abarque, por ejemplo, Órdenes y Pagos).
+
+**Veredicto**: **elegida**. Es la única opción que satisface simultáneamente RA1 y RA2 —los dos requisitos de mayor prioridad— sin sacrificar RA3. El costo más alto y la menor simplicidad se aceptan como trade-off consciente, dado que RA1 y RA2 tienen prioridad de negocio "Alta" mientras que el costo es un driver secundario.
+
+### Opción 5 — Space-based
+
+**Descripción**: arquitectura orientada a evitar cuellos de botella de base de datos mediante unidades de procesamiento con datos replicados en memoria (in-memory data grid).
+
+**Pros**
+- La mejor performance de las cinco opciones (●●●●●).
+- Escalabilidad y tolerancia a fallos buenas (●●●), aunque no superan a Microservices o Event-driven en este análisis.
+
+**Contras**
+- Costo total el más alto junto con Microservices ($$$$$), pero con **menor agilidad** (●●) que Microservices (●●●●●●): el modelo de datos replicado en memoria complica la evolución frecuente de reglas de negocio que exige RA2.
+- Complejidad de operación e infraestructura (in-memory data grids, particionamiento de datos) desproporcionada para el volumen inicial del negocio (cientos de usuarios, con crecimiento gradual, no una carga masiva desde el día uno).
+
+**Veredicto**: descartada. Es la opción con mejor performance en teoría, pero su bajo puntaje de agilidad frente al alto puntaje de Microservices en ese mismo atributo la descarta frente al RA2, que es un driver de prioridad "Alta" para este caso.
+
+## Decisión
+
+Se adopta **Microservices** como estilo arquitectónico principal para Going Green, complementado con **tácticas de Event-driven** (colas de eventos) para los flujos asíncronos de notificaciones y coordinación entre Pedidos, Pagos y Logística.
+
+
+## Decisión
+
+Se adopta una **arquitectura basada en microservicios**, organizando la solución en servicios independientes alineados con las capacidades del negocio, entre ellos:
+
+* Microservicio de autenticación.
+* Microservicio de clientes.
+* Microservicio de catálogo.
+* Microservicio de reglas de negocio.
+* Microservicio de cotizaciones.
+* Microservicio de inspecciones.
+* Microservicio de órdenes.
+* Microservicio de pagos.
+* Microservicio de logística.
+* Microservicio de notificaciones.
+* Microservicio de mantenimiento.
+* Microservicio de reportes.
+
+La arquitectura incorpora además:
+
+* Un **API Gateway** como punto único de acceso para el enrutamiento, autenticación y aplicación de políticas de seguridad.
+* **Persistencia independiente por microservicio**, evitando el acoplamiento entre dominios.
+* **Comunicación síncrona** mediante API REST para operaciones que requieren respuesta inmediata.
+* **Comunicación asíncrona** mediante un broker de mensajes para eventos de negocio y notificaciones.
+* Integración desacoplada con sistemas externos mediante interfaces especializadas.
+
+Esta decisión permite que cada servicio pueda desarrollarse, desplegarse, escalarse y mantenerse de manera independiente según las necesidades del negocio.
+
+---
+
+## Consecuencias
+
+### Positivas
+
+* Se facilita el **escalamiento independiente** de los servicios con mayor demanda, optimizando el uso de recursos computacionales.
+* Se mejora la **concurrencia**, permitiendo atender múltiples solicitudes simultáneamente desde la aplicación web, los quioscos y el portal administrativo.
+* Se incrementa la **disponibilidad**, ya que el fallo de un microservicio no implica la indisponibilidad completa de la plataforma.
+* Se fortalece la **tolerancia a fallos** mediante el desacoplamiento de componentes y el procesamiento asíncrono de eventos.
+* Se mejora la **seguridad**, centralizando la autenticación y autorización mediante el API Gateway y un proveedor de identidad basado en OAuth 2.0 y JWT.
+* Se incrementa la **agilidad**, permitiendo incorporar nuevos dispositivos, modificar reglas de negocio y desplegar cambios sin afectar la totalidad del sistema.
+* Se reducen los costos de operación a largo plazo, ya que únicamente los servicios con alta demanda requieren escalamiento adicional.
+* Se facilita la integración con nuevos proveedores externos sin afectar el resto de la plataforma.
+
+### Negativas
+
+* Aumenta la complejidad arquitectónica debido al mayor número de componentes distribuidos.
+* Requiere mecanismos adicionales para el monitoreo, trazabilidad, observabilidad y gestión de configuraciones.
+* Incrementa el esfuerzo asociado al despliegue continuo, la automatización y la administración de infraestructura.
+* Exige implementar estrategias para garantizar la consistencia de datos y el manejo adecuado de transacciones distribuidas entre microservicios.
+
